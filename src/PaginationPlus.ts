@@ -43,6 +43,35 @@ export interface PaginationPlusStorage extends PaginationPlusOptions {
 const page_count_meta_key = "PAGE_COUNT_META_KEY";
 const footer_height_meta_key = "FOOTER_HEIGHT_META_KEY";
 
+const MIN_PAGE_CONTENT_AREA = 50;
+
+const MAX_RECALC_ATTEMPTS = 10;
+
+const watchedHeaderFooterMedia = new WeakSet<HTMLImageElement>();
+const ensureHeaderFooterMediaRecalc = (view: EditorView) => {
+  const images = view.dom.querySelectorAll<HTMLImageElement>(
+    ".rm-page-header img, .rm-page-footer img, .rm-first-page-header img"
+  );
+  images.forEach((img) => {
+    if (img.complete || watchedHeaderFooterMedia.has(img)) return;
+    watchedHeaderFooterMedia.add(img);
+    const recalc = () => {
+      requestAnimationFrame(() => {
+        try {
+          view.dispatch(view.state.tr.setMeta(page_count_meta_key, {}));
+        } catch {
+        }
+      });
+    };
+    img.addEventListener("load", recalc, { once: true });
+    img.addEventListener(
+      "error",
+      () => watchedHeaderFooterMedia.delete(img),
+      { once: true }
+    );
+  });
+};
+
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     PaginationPlus: {
@@ -70,15 +99,15 @@ const key = new PluginKey<DecorationSet>('brDecoration');
 function buildDecorations(doc: PMNode): DecorationSet {
   const decorations: Decoration[] = [];
 
+  const makeBreak = () => {
+    const el = document.createElement('span');
+    el.classList.add('rm-br-decoration');
+    return el;
+  };
+
   doc.descendants((node, pos) => {
     if (node.type.name === 'hardBreak') {
-      const afterPos = pos + 1;
-      const widget = Decoration.widget(afterPos, () => {
-        const el = document.createElement('span');
-        el.classList.add('rm-br-decoration');
-        return el;
-      });
-      decorations.push(widget);
+      decorations.push(Decoration.widget(pos + 1, makeBreak));
     }
   });
   return DecorationSet.create(doc, decorations);
@@ -236,6 +265,16 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
       .rm-with-pagination .image-plus-wrapper {
         overflow-y: visible;
       }
+      .rm-with-pagination pre,
+      .rm-with-pagination pre code,
+      .ProseMirror.rm-with-pagination pre,
+      .ProseMirror.rm-with-pagination pre code {
+        white-space: pre-wrap !important;
+      }
+      .rm-with-pagination pre,
+      .ProseMirror.rm-with-pagination pre {
+        overflow: visible !important;
+      }
       .rm-with-pagination .rm-page-break {
         counter-increment: page-number page-number-plus;
       }
@@ -268,7 +307,7 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
       .rm-with-pagination table tbody > tr{
         display: table-row !important;
       }
-      .rm-with-pagination *:has(>br.ProseMirror-trailingBreak:only-child) {
+      .rm-with-pagination :not(code):not(pre):has(>br.ProseMirror-trailingBreak:only-child) {
         display: table;
         width: 100%;
       }
@@ -321,6 +360,9 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
         justify-content: space-between;
         max-height: calc(calc(var(--rm-page-height) * 0.45) - var(--rm-margin-top) - var(--rm-content-margin-top));
         overflow-y: hidden;
+        background-color: var(--rm-page-background, #ffffff);
+        position: relative;
+        z-index: 1;
       }
       .rm-with-pagination .rm-page-footer{
         padding-top: var(--rm-content-margin-bottom) !important;
@@ -329,6 +371,9 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
         justify-content: space-between;
         max-height: calc(calc(var(--rm-page-height) * 0.45) - var(--rm-content-margin-bottom) - var(--rm-margin-bottom));
         overflow-y: hidden;
+        background-color: var(--rm-page-background, #ffffff);
+        position: relative;
+        z-index: 1;
       }
       .rm-with-pagination[rm-pagination-disabled] {
         padding-top: var(--rm-margin-top) !important;
@@ -442,8 +487,9 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
           },
         },
         view: (editorView: EditorView) => {
+          let recalcAttempts = 0;
           return {
-            update: (view : EditorView) => {
+            update: (view : EditorView, prevState: EditorState) => {
               const { options: _currentOptions, config: pageConfig } =  getPageConfig(storage, this.options);
 
                 if(!pageConfig.enabled && !view.dom.hasAttribute("rm-pagination-disabled")){
@@ -451,9 +497,13 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
                   return;
                 }
 
+                if (view.state.doc !== prevState.doc) {
+                  recalcAttempts = 0;
+                }
+
                 const pageCount = getNewPageCount(view, {..._currentOptions, ...pageConfig});
                 const currentPageCount = getExistingPageCount(view);
-                
+
                 const triggerUpdate = (_footerHeight?: FooterHeightMap) => {
                   requestAnimationFrame(() => {
                     const tr = view.state.tr.setMeta(page_count_meta_key, { footerHeight: _footerHeight });
@@ -462,9 +512,15 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
                 }
 
                 if(currentPageCount !== pageCount) {
+                  if (recalcAttempts >= MAX_RECALC_ATTEMPTS) {
+                    return;
+                  }
+                  recalcAttempts++;
                   triggerUpdate();
                   return;
                 }
+
+                recalcAttempts = 0;
 
                 const headerHeight = getHeaderHeight(view.dom, getCustomPages(_currentOptions.customHeader, {}), "content");
                 const footerHeight = getFooterHeight(view.dom, getCustomPages({}, _currentOptions.customFooter), "content");
@@ -532,7 +588,9 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
                 });
 
                 refreshPage(view.dom, _currentOptions.enabled);
-                
+
+                ensureHeaderFooterMediaRecalc(view);
+
                 return ;
             }, 
           }
@@ -667,6 +725,10 @@ const calculatePageCount = (
   const pageContentAreaHeight =
     pageOptions.pageHeight - _pageHeaderHeight - _pageFooterHeight;
 
+  const safePageContentAreaHeight = Math.max(
+    pageContentAreaHeight,
+    MIN_PAGE_CONTENT_AREA
+  );
 
   const paginationElement = editorDom.querySelector("[data-rm-pagination]");
   const currentPageCount = getExistingPageCount(view);
@@ -681,7 +743,7 @@ const calculatePageCount = (
         lastElementRect.bottom -
         lastPageBreakRect.bottom;
       if (lastPageGap > 0) {
-        const addPage = Math.ceil(lastPageGap / pageContentAreaHeight);
+        const addPage = Math.ceil(lastPageGap / safePageContentAreaHeight);
         return currentPageCount + addPage;
       } else {
         const allBreaksAfterLastElement = Array.from(paginationElement.querySelectorAll(".breaker"));
@@ -697,7 +759,7 @@ const calculatePageCount = (
     return 1;
   } else {
     const editorHeight = editorDom.scrollHeight;
-    let pageCount = Math.ceil(editorHeight / pageContentAreaHeight);
+    let pageCount = Math.ceil(editorHeight / safePageContentAreaHeight);
     pageCount = pageCount <= 0 ? 1 : pageCount;
     return pageCount;
   }
