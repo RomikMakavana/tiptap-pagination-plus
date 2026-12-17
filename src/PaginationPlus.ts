@@ -444,14 +444,6 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
           },
         },
         view: (editorView: EditorView) => {
-          // Loop guard for repeated page-count "growth" updates. Layout reads can
-          // oscillate on large documents; cap growth while still allowing the
-          // page count to converge downwards when content actually shrinks.
-          let loopGuardDoc: PMNode | null = null;
-          let loopGuardCount = 0;
-          let loopGuardTotal = 0;
-          let loopGuardAt = 0;
-
           return {
             update: (view : EditorView) => {
               const { options: _currentOptions, config: pageConfig } =  getPageConfig(storage, this.options);
@@ -465,21 +457,6 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
                 const currentPageCount = getExistingPageCount(view);
                 
                 const triggerUpdate = (_footerHeight?: FooterHeightMap) => {
-                  const now = Date.now();
-                  if (view.state.doc !== loopGuardDoc || now - loopGuardAt > 2000) {
-                    loopGuardDoc = view.state.doc;
-                    loopGuardCount = 0;
-                    loopGuardTotal = 0;
-                  }
-                  loopGuardAt = now;
-
-                  const growing = pageCount > currentPageCount + 1;
-                  if (growing ? loopGuardCount >= 8 : loopGuardTotal >= 30) {
-                    return;
-                  }
-                  loopGuardCount++;
-                  loopGuardTotal++;
-
                   requestAnimationFrame(() => {
                     const tr = view.state.tr.setMeta(page_count_meta_key, { footerHeight: _footerHeight });
                     view.dispatch(tr)
