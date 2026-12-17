@@ -111,7 +111,9 @@ const defaultOptions: PaginationPlusOptions = {
   ...defaultPageConfig,
 }
 
-
+// Hard ceiling for the generated page decorations. Without it, unstable height
+// measurements can make the page count grow on every update and freeze the editor.
+const MAX_PAGES = 50;
 
 const refreshPage = (targetNode: HTMLElement, paginationEnabled: boolean = true) => {
   const paginationElement = targetNode.querySelector(
@@ -669,44 +671,40 @@ const calculatePageCount = (
 
 
   const paginationElement = editorDom.querySelector("[data-rm-pagination]");
-  const currentPageCount = getExistingPageCount(view);
   if (paginationElement) {
-    const lastElementOfEditor = editorDom.lastElementChild;
-    const lastPageBreak =
-      paginationElement.lastElementChild?.querySelector(".breaker");
-    if (lastElementOfEditor && lastPageBreak) {
-      const lastElementRect = lastElementOfEditor.getBoundingClientRect();
-      const lastPageBreakRect = lastPageBreak.getBoundingClientRect();
-      const lastPageGap =
-        lastElementRect.bottom -
-        lastPageBreakRect.bottom;
-      if (lastPageGap > 0) {
-        const addPage = Math.ceil(lastPageGap / pageContentAreaHeight);
-        return currentPageCount + addPage;
-      } else {
-        const allBreaksAfterLastElement = Array.from(paginationElement.querySelectorAll(".breaker"));
-        const allBreaksAfterLastElementRect = allBreaksAfterLastElement.filter(element => element.getBoundingClientRect().top > lastElementRect.bottom);
-        const removePage = allBreaksAfterLastElementRect.length;
-        if(removePage > 1) {
-          return currentPageCount - removePage;
-        }else{
-          return currentPageCount;
-        }
+    // Absolute measurement of the real content height. The old algorithm measured
+    // the gap between the bottom of the last rendered page frame and the bottom of
+    // the content; when page frames push content down, that gap stays positive and
+    // the page count grows on every recalculation. Summing child heights does not
+    // depend on frame positions and converges in one pass. Decoration widgets are
+    // skipped because they are not document content.
+    let contentHeight = 0;
+    const children = editorDom.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i] as HTMLElement;
+      if (String(child.className || '').includes('ProseMirror-widget')) {
+        continue;
       }
+      contentHeight += child.getBoundingClientRect().height;
+      const computedStyle = window.getComputedStyle(child);
+      contentHeight += Math.max(0, parseFloat(computedStyle.marginTop) || 0);
+      contentHeight += Math.max(0, parseFloat(computedStyle.marginBottom) || 0);
     }
-    return 1;
+    const area = Math.max(1, pageContentAreaHeight);
+    const pages = Math.ceil(contentHeight / area);
+    return Math.min(pages <= 0 ? 1 : pages, MAX_PAGES);
   } else {
     const editorHeight = editorDom.scrollHeight;
     let pageCount = Math.ceil(editorHeight / pageContentAreaHeight);
     pageCount = pageCount <= 0 ? 1 : pageCount;
-    return pageCount;
+    return Math.min(pageCount, MAX_PAGES);
   }
 };
 
 const getNewPageCount = (view: EditorView, pageOptions: PaginationPlusOptions) => {
   if(pageOptions.enabled) {
     const pageCount = calculatePageCount(view, pageOptions);
-    return pageCount <= 1 ? 1 : pageCount;
+    return Math.min(pageCount <= 1 ? 1 : pageCount, MAX_PAGES);
   }else{
     return 0;
   }
