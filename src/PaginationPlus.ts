@@ -377,6 +377,16 @@ export const PaginationPlus = Extension.create<PaginationPlusOptions, Pagination
             };
           },
           apply: (tr, oldDeco, oldState, newState) => {
+            // Without a mounted view (e.g. after editor.unmount()) the DOM cannot be
+            // measured, and reading editor.view.dom throws. Keep the existing
+            // decorations, mapped through the transaction, until the view is back.
+            if (editor.isDestroyed) {
+              return {
+                ...oldDeco,
+                decorations: oldDeco.decorations.map(tr.mapping, newState.doc),
+              };
+            }
+
             const { options: _currentOptions, config: pageConfig } =  getPageConfig(storage, this.options);
 
             if(storage.enabled === storage.appliedConfig.enabled && storage.enabled === false && storage.appliedConfig.enabled === false){
